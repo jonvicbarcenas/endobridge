@@ -1,6 +1,8 @@
 import './src/env'
 import { createServer } from 'node:http'
-import appHandler from './api/app'
+import appHandler, { getReminderTransports } from './api/app'
+import { protectedDatabase } from './src/protectedDatabase'
+import { startReminderScheduler } from './src/reminders'
 
 const port = Number(process.env.PORT ?? 3000)
 const allowedOrigin = process.env.FRONTEND_ORIGIN ?? 'http://127.0.0.1:5173'
@@ -34,4 +36,11 @@ const server = createServer(async (req, res) => {
 server.listen(port, '127.0.0.1', () => {
   console.log(`EndoBridge backend listening on http://127.0.0.1:${port}`)
   console.log(`Protected database storage: ${storageMode}`)
+  if (process.env.REMINDER_SCHEDULER !== 'off') {
+    const transports = getReminderTransports()
+    startReminderScheduler(protectedDatabase, transports)
+    console.log(
+      `Reminder delivery: push ${transports.push ? 'on' : 'off'} (checked every minute)`,
+    )
+  }
 })

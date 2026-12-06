@@ -100,7 +100,7 @@ function AuthForm() {
 
   return (
     <GateFrame>
-      <Panel eyebrow="Secure access" title={mode === 'register' ? 'Create your account' : 'Log in to EndoBridge'}>
+      <Panel title={mode === 'register' ? 'Create your account' : 'Log in to EndoBridge'}>
         <div className="mb-5 flex items-start gap-3 rounded-[14px] border border-indigo-100 bg-indigo-50 p-4 text-sm leading-6 text-indigo-950">
           <HeartPulse className="mt-0.5 shrink-0" size={18} />
           <p>
@@ -250,7 +250,7 @@ function RecoverPasswordForm({ initialEmail, onBack }: { initialEmail: string; o
 
   return (
     <GateFrame>
-      <Panel eyebrow="Account recovery" title="Reset your password">
+      <Panel title="Reset your password">
         <p className="mb-4 text-sm leading-6 text-slate-600">
           Enter the recovery code you saved when you created your account (it looks like
           <span className="mx-1 font-mono text-slate-900">ABCD-EFGH-JKLM-NPQR</span>).
@@ -349,7 +349,7 @@ export function RecoveryCodeCard({
   }
 
   return (
-    <Panel eyebrow="Account recovery" title={title}>
+    <Panel title={title}>
       <p className="text-sm leading-6 text-slate-600">{intro}</p>
       <div className="mt-4 flex flex-col gap-3 rounded-[14px] border-2 border-dashed border-indigo-300 bg-indigo-50 p-4 sm:flex-row sm:items-center sm:justify-between">
         <p aria-label="Recovery code" className="break-all font-mono text-xl font-semibold tracking-wider text-slate-950">
@@ -402,7 +402,7 @@ function TermsGate() {
 
   return (
     <GateFrame>
-      <Panel eyebrow="Required before using the workspace" title="Terms, privacy consent, and safety disclaimer">
+      <Panel title="Terms, privacy consent, and safety disclaimer">
         <form className="space-y-4" onSubmit={submit}>
           <div className="space-y-3 text-sm leading-6 text-slate-600">
             <p>

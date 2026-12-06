@@ -10,8 +10,8 @@ import {
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { EmptyState, Panel, StatCard } from '../components/ui'
-import { WeeklySummary } from '../components/WeeklySummary'
+import { EmptyState, Notice, Panel, StatCard } from '../components/ui'
+import { MonitoringTrends } from '../components/MonitoringTrends'
 import { useAuth } from '../context/auth'
 import type { DailyLogRecord, LabDocumentRecord } from '../types/monitoring'
 import type { LabSession, MedicationRecord, SymptomEntry } from '../types/session'
@@ -23,6 +23,7 @@ export function DashboardPage() {
   const [medications, setMedications] = useState<MedicationRecord[]>([])
   const [dailyLogs, setDailyLogs] = useState<DailyLogRecord[]>([])
   const [documents, setDocuments] = useState<LabDocumentRecord[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
     if (!token) return
@@ -39,7 +40,7 @@ export function DashboardPage() {
       setMedications(nextMedications)
       setDailyLogs(nextDailyLogs)
       setDocuments(nextDocuments)
-    }).catch(() => undefined)
+    }).catch(() => setLoadFailed(true))
   }, [api, token])
 
   const activeMedications = medications.filter((medication) => medication.isActive)
@@ -53,7 +54,7 @@ export function DashboardPage() {
         <StatCard
           detail="Completed lab entries"
           icon={<FlaskConical size={18} />}
-          label="Lab Sessions"
+          label="Lab sessions"
           value={sessions.length.toString()}
         />
         <StatCard
@@ -66,23 +67,29 @@ export function DashboardPage() {
         <StatCard
           detail="User-entered schedules"
           icon={<Pill size={18} />}
-          label="Active Reminders"
+          label="Active reminders"
           tone="emerald"
           value={activeMedications.length.toString()}
         />
         <StatCard
           detail="Wellness records"
           icon={<CalendarDays size={18} />}
-          label="Daily Logs"
+          label="Daily logs"
           tone="amber"
           value={dailyLogs.length.toString()}
         />
       </div>
 
-      <WeeklySummary logs={dailyLogs} />
+      {loadFailed ? (
+        <Notice tone="error">
+          Some of your records could not be loaded, so the numbers below may be incomplete. Refresh the page to try again.
+        </Notice>
+      ) : null}
+
+      <MonitoringTrends logs={dailyLogs} />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Panel eyebrow="Next steps" title="Continue monitoring">
+        <Panel title="Continue monitoring">
           <div className="grid gap-3 md:grid-cols-2">
             <ActionCard
               description="Enter the fixed ten-value lab panel alongside your cycle and symptom history."
@@ -111,7 +118,7 @@ export function DashboardPage() {
           </div>
         </Panel>
 
-        <Panel eyebrow="Safety boundary" title="What EndoBridge will not do">
+        <Panel title="What EndoBridge will not do">
           <div className="space-y-3 text-sm leading-6 text-slate-600">
             <p className="flex gap-2">
               <ShieldCheck className="mt-0.5 shrink-0 text-indigo-700" size={17} />
@@ -128,11 +135,13 @@ export function DashboardPage() {
           {latestSession ? (
             <div className="rounded-[12px] border border-slate-200 bg-slate-50 p-4">
               <p className="text-sm font-semibold text-slate-950">
-                {new Date(latestSession.timestamp).toLocaleString()}
+                {new Date(latestSession.timestamp).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
               </p>
               <p className="mt-1 text-sm text-slate-600">
-                {Object.values(latestSession.biomarkers).filter((entry) => entry?.isFlagged).length}{' '}
-                flagged biomarkers for monitoring context.
+                {(() => {
+                  const flagged = Object.values(latestSession.biomarkers).filter((entry) => entry?.isFlagged).length
+                  return flagged === 0 ? 'All values within general ranges.' : `${flagged} value${flagged === 1 ? '' : 's'} outside general ranges, to review with your care team.`
+                })()}
               </p>
               <Link
                 className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-[10px] bg-slate-950 px-4 text-sm font-semibold text-white hover:bg-slate-800"

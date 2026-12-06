@@ -1,16 +1,19 @@
-import { Download, Eye, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ChevronRight, Download, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { EmptyState, Panel, SecondaryButton, StatusBadge } from '../components/ui'
-import { referenceRanges } from '../config/referenceRanges'
+import { LabTrendsPanel } from '../components/LabCharts'
+import { EmptyState, Notice, Pagination, Panel, SecondaryButton, StatusBadge } from '../components/ui'
 import { notifyRecordsChanged } from '../context/records'
 import { useAuth } from '../context/auth'
+import { biomarkerLabel } from '../engines/labTrendEngine'
 import type { DailyLogRecord, LabDocumentRecord } from '../types/monitoring'
+import type { BiomarkerKey, LabSession, MedicationRecord, SymptomEntry } from '../types/session'
+
+export const SESSIONS_PER_PAGE = 8
 
 function countLabel(count: number, singular: string, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`
 }
-import type { LabSession, MedicationRecord, SymptomEntry } from '../types/session'
 
 function exportJson(data: unknown) {
   const date = new Date().toISOString().slice(0, 10)
@@ -30,60 +33,86 @@ export function HistoryPage() {
   const [medications, setMedications] = useState<MedicationRecord[]>([])
   const [dailyLogs, setDailyLogs] = useState<DailyLogRecord[]>([])
   const [documents, setDocuments] = useState<LabDocumentRecord[]>([])
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [deleteError, setDeleteError] = useState(false)
+  const [page, setPage] = useState(0)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     if (!token) return
-
     Promise.all([
       api.listRecordData<LabSession>(token, 'lab-sessions'),
       api.listRecordData<SymptomEntry>(token, 'symptoms'),
       api.listRecordData<MedicationRecord>(token, 'medications'),
       api.listRecordData<DailyLogRecord>(token, 'daily-logs'),
       api.listRecordData<LabDocumentRecord>(token, 'lab-documents'),
-    ]).then(([nextSessions, nextSymptoms, nextMedications, nextDailyLogs, nextDocuments]) => {
-      setSessions(
-        nextSessions.sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp)),
-      )
-      setSymptoms(nextSymptoms)
-      setMedications(nextMedications)
-      setDailyLogs(nextDailyLogs)
-      setDocuments(nextDocuments)
-    })
+    ])
+      .then(([nextSessions, nextSymptoms, nextMedications, nextDailyLogs, nextDocuments]) => {
+        setSessions(
+          nextSessions.sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp)),
+        )
+        setSymptoms(nextSymptoms)
+        setMedications(nextMedications)
+        setDailyLogs(nextDailyLogs)
+        setDocuments(nextDocuments)
+        setLoadState('ready')
+      })
+      .catch(() => setLoadState('error'))
   }, [api, token])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   async function clearAccountMonitoringData() {
     if (!token) return
     const confirmed = window.confirm(
-      'This will permanently delete your EndoBridge monitoring records from your EndoBridge account. Continue?',
+      'Permanently delete all of your EndoBridge records (lab sessions, logs, symptoms, reminders and files)? This cannot be undone. Export your data first if you want a copy.',
     )
 
     if (!confirmed) return
 
-    await api.deleteMonitoringData(token, 'all')
+    setDeleteError(false)
+    try {
+      await api.deleteMonitoringData(token, 'all')
+    } catch {
+      setDeleteError(true)
+      return
+    }
     setSessions([])
     setSymptoms([])
     setMedications([])
     setDailyLogs([])
     setDocuments([])
+    setPage(0)
     notifyRecordsChanged()
   }
 
+  const pageCount = Math.max(1, Math.ceil(sessions.length / SESSIONS_PER_PAGE))
+  const currentPage = Math.min(page, pageCount - 1)
+  const visibleSessions = sessions.slice(currentPage * SESSIONS_PER_PAGE, (currentPage + 1) * SESSIONS_PER_PAGE)
+
   return (
     <section className="space-y-6">
-      <Panel eyebrow="Account-backed records" title="Account history">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <p className="text-sm text-slate-600">
-              {sessions.length} stored {sessions.length === 1 ? 'lab session' : 'lab sessions'}
-            </p>
-            <p className="mt-1 text-sm text-slate-600">
-              {countLabel(symptoms.length, 'symptom entry', 'symptom entries')},{' '}
-              {countLabel(medications.length, 'medication reminder')},{' '}
-              {countLabel(dailyLogs.length, 'daily log')}, and{' '}
-              {countLabel(documents.length, 'lab result file')} are stored in your
-              EndoBridge account.
-            </p>
-          </div>
+      {loadState === 'error' ? (
+        <Notice tone="error">
+          <p>Your history could not be loaded. Check your connection.</p>
+          <button
+            className="mt-1 font-semibold underline"
+            onClick={() => {
+              setLoadState('loading')
+              load()
+            }}
+            type="button"
+          >
+            Try again
+          </button>
+        </Notice>
+      ) : null}
+
+      <LabTrendsPanel sessions={sessions} />
+
+      <Panel
+        action={
           <div className="flex flex-wrap gap-2">
             <SecondaryButton
               onClick={() =>
@@ -112,74 +141,88 @@ export function HistoryPage() {
               Delete account records
             </SecondaryButton>
           </div>
-        </div>
-
-        {sessions.length === 0 ? (
-          <EmptyState title="No monitoring sessions yet">
-            Start a lab session to create account-backed history and report context.
+        }
+        description={
+          loadState === 'ready'
+            ? `${countLabel(sessions.length, 'lab session')}, ${countLabel(symptoms.length, 'symptom entry', 'symptom entries')}, ${countLabel(
+                medications.length,
+                'medication reminder',
+              )}, ${countLabel(dailyLogs.length, 'daily log')} and ${countLabel(documents.length, 'lab result file')} saved to your account.`
+            : 'Loading your records…'
+        }
+        title="Lab sessions"
+      >
+        {deleteError ? (
+          <Notice className="mb-4" tone="error">
+            Your records could not be deleted. Nothing was removed. Check your connection and try again.
+          </Notice>
+        ) : null}
+        {loadState === 'ready' && sessions.length === 0 ? (
+          <EmptyState title="No lab sessions yet">
+            <Link className="font-semibold text-indigo-700 hover:underline" to="/lab">
+              Enter your first lab results
+            </Link>{' '}
+            to start your history and charts.
           </EmptyState>
         ) : (
-          <div className="mt-5 grid gap-3">
-            {sessions.map((session) => {
-              const flaggedCount = Object.values(session.biomarkers).filter(
-                (entry) => entry?.isFlagged,
-              ).length
-              const activeSymptomCount = symptoms.filter(
-                (symptom) => symptom.sessionId === session.sessionId && symptom.severity !== 'none',
-              ).length
-              const activeMedicationCount = medications.filter(
-                (medication) => medication.isActive,
-              ).length
+          <>
+            <ul className="divide-y divide-slate-200 rounded-[12px] border border-slate-200">
+              {visibleSessions.map((session) => {
+                const flagged = Object.values(session.biomarkers)
+                  .filter((entry) => entry?.isFlagged)
+                  .map((entry) => biomarkerLabel(entry!.key as BiomarkerKey))
+                const markerCount = Object.values(session.biomarkers).filter(Boolean).length
+                const activeSymptomCount = symptoms.filter(
+                  (symptom) => symptom.sessionId === session.sessionId && symptom.severity !== 'none',
+                ).length
 
-              return (
-                <article
-                  className="rounded-[14px] border border-slate-200 bg-slate-50 p-4"
-                  key={session.sessionId}
-                >
-                  <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-950">
-                        {new Date(session.timestamp).toLocaleString()}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Session ID {session.sessionId.slice(0, 14)}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone={flaggedCount > 0 ? 'warning' : 'success'}>
-                        {flaggedCount} flagged
-                      </StatusBadge>
-                      <StatusBadge tone={activeSymptomCount > 0 ? 'warning' : 'neutral'}>
-                        {activeSymptomCount} active symptoms
-                      </StatusBadge>
-                      <StatusBadge tone={activeMedicationCount > 0 ? 'success' : 'neutral'}>
-                        {activeMedicationCount} active medications
-                      </StatusBadge>
-                      <Link
-                        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800"
-                        to={`/history/${session.sessionId}`}
-                      >
-                        <Eye size={17} />
-                        View details
-                      </Link>
-                    </div>
-                  </div>
-                </article>
-              )
-            })}
-          </div>
+                return (
+                  <li key={session.sessionId}>
+                    <Link
+                      className="flex items-center gap-3 p-3 transition hover:bg-slate-50 focus:outline-none focus-visible:bg-slate-50 focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-indigo-100 sm:p-4"
+                      to={`/history/${session.sessionId}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-950">
+                          {new Date(session.timestamp).toLocaleDateString(undefined, {
+                            year: 'numeric',
+                            month: 'long',
+                            day: 'numeric',
+                          })}
+                        </p>
+                        <p className="mt-0.5 truncate text-sm text-slate-600">
+                          {countLabel(markerCount, 'value')}
+                          {flagged.length > 0 ? ` · outside range: ${flagged.join(', ')}` : ' · all within range'}
+                        </p>
+                      </div>
+                      <div className="hidden shrink-0 flex-wrap justify-end gap-2 sm:flex">
+                        <StatusBadge tone={flagged.length > 0 ? 'warning' : 'success'}>
+                          {flagged.length} flagged
+                        </StatusBadge>
+                        {activeSymptomCount > 0 ? (
+                          <StatusBadge tone="neutral">{countLabel(activeSymptomCount, 'symptom')}</StatusBadge>
+                        ) : null}
+                      </div>
+                      <ChevronRight aria-hidden="true" className="shrink-0 text-slate-400" size={18} />
+                      <span className="sr-only">View details</span>
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+            <Pagination
+              label="Lab session pages"
+              onPageChange={setPage}
+              page={currentPage}
+              pageCount={pageCount}
+              summary={
+                sessions.length > 0
+                  ? `Showing ${currentPage * SESSIONS_PER_PAGE + 1}–${Math.min(sessions.length, (currentPage + 1) * SESSIONS_PER_PAGE)} of ${sessions.length}, newest first`
+                  : undefined
+              }
+            />
+          </>
         )}
-      </Panel>
-
-      <Panel title="Tracked biomarker panel">
-        <div className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          {Object.values(referenceRanges).map((range) => (
-            <div className="rounded-[12px] bg-slate-50 px-3 py-2" key={range.label}>
-              <p className="font-medium text-slate-900">{range.label}</p>
-              <p className="text-slate-600">{range.unit}</p>
-            </div>
-          ))}
-        </div>
       </Panel>
     </section>
   )

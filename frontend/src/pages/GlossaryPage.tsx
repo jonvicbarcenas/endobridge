@@ -22,7 +22,7 @@ export function GlossaryPage() {
 
   return (
     <div className="space-y-6">
-      <Panel eyebrow="Plain language" title="What do these words mean?">
+      <Panel title="What do these words mean?">
         <p className="text-sm leading-6 text-slate-600">
           Short explanations of the lab tests, units, and symptom words used in EndoBridge. These
           describe what a term means, not what your own results mean. Ask your clinician about your values.

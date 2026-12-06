@@ -1,10 +1,21 @@
 import { Save } from 'lucide-react'
 import type { FormEvent } from 'react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
-import { Field, InfoTip, Panel, PrimaryButton, SecondaryButton, fieldControlClass } from '../components/ui'
+import {
+  Field,
+  InfoTip,
+  Notice,
+  Panel,
+  PrimaryButton,
+  StepNav,
+  Stepper,
+  fieldControlClass,
+  type StepDefinition,
+  type StepStatus,
+} from '../components/ui'
 import { findGeneralTerm } from '../config/glossary'
-import { removeDraft, usePersistentState } from '../hooks/usePersistentState'
+import { draftSavedAt, formatSavedAt, removeDraft, usePersistentState } from '../hooks/usePersistentState'
 import type { QuestionDefinition } from '../config/questionBank'
 import { generateQuestionnaire, visibleQuestions } from '../engines/questionnaireGenerator'
 import { createLabSession } from '../models/labSession'
@@ -26,14 +37,6 @@ const questionGlossaryTerms: Record<string, string> = {
   'q19-fatigue-frequency': 'Fatigue',
   'q9-acne': 'Acne',
   'q29-medication-scheduled': 'Adherence',
-}
-
-const sectionLabels: Record<QuestionDefinition['level'], string> = {
-  base: 'Base questions',
-  'flag-follow-up': 'Priority follow-up questions',
-  'biomarker-based': 'Biomarker-based questions',
-  'daily-context': 'Optional daily context',
-  'medication-adherence': 'Medication adherence',
 }
 
 const questionnairePages = [
@@ -103,16 +106,6 @@ function isMissingRequired(question: QuestionDefinition, value: string | string[
   return !value?.trim()
 }
 
-function groupedQuestions(questions: QuestionDefinition[]) {
-  return questions.reduce(
-    (groups, question) => {
-      groups[question.level] = [...(groups[question.level] ?? []), question]
-      return groups
-    },
-    {} as Partial<Record<QuestionDefinition['level'], QuestionDefinition[]>>,
-  )
-}
-
 function questionsByPage(questions: QuestionDefinition[]) {
   return questionnairePages
     .map((page) => ({
@@ -136,23 +129,24 @@ export function QuestionnairePage() {
       'q3-height': draft.input.heightCm ? String(draft.input.heightCm) : '',
     }
   }, [draft])
-  // Answers survive an accidental refresh (this browser tab only).
-  const [storedResponses, setResponses, clearResponses] = usePersistentState<ResponseDraft>(
-    user && draft ? `questionnaire.${user.userId}` : null,
-    {},
+  const draftKey = user && draft ? `questionnaire.${user.userId}` : null
+  // Answers and the current step survive a refresh or leaving the page (cleared on save or logout).
+  const [storedResponses, setResponses, clearResponses] = usePersistentState<ResponseDraft>(draftKey, {})
+  const [progress, setProgress, clearProgress] = usePersistentState<{ step: number; furthest: number }>(
+    draftKey ? `${draftKey}.step` : null,
+    { step: 0, furthest: 0 },
   )
+  const [resumedAt] = useState(() => (draftKey && hasAnswers(storedResponsesSnapshot(draftKey)) ? draftSavedAt(draftKey) : null))
   // Measurements from the lab step always win over anything stored earlier.
   const responses = useMemo<ResponseDraft>(
     () => ({ ...storedResponses, ...prefilledResponses }),
     [prefilledResponses, storedResponses],
   )
   const [isSaving, setIsSaving] = useState(false)
-  const [includeDailyContext] = useState(true)
-  const [hasMedicationRecords] = useState(true)
-  const [activePageIndex, setActivePageIndex] = useState(0)
   const [error, setError] = useState('')
-  const [submitAttempted, setSubmitAttempted] = useState(false)
+  const [attemptedPages, setAttemptedPages] = useState<Set<string>>(() => new Set())
   const [completedSessionId, setCompletedSessionId] = useState<string | null>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
 
   const generatedQuestions = useMemo(() => {
     if (!draft) return []
@@ -167,23 +161,18 @@ export function QuestionnairePage() {
     return generateQuestionnaire({
       biomarkers: draft.validation.validatedBiomarkers,
       flags,
-      includeDailyContext,
-      hasMedicationRecords,
+      includeDailyContext: true,
+      hasMedicationRecords: true,
     })
-  }, [draft, hasMedicationRecords, includeDailyContext])
+  }, [draft])
 
   const questions = visibleQuestions(generatedQuestions, responses)
   const questionsToAnswer = questions.filter((question) => !prefilledResponses[question.id])
-
-  const questionGroups = useMemo(() => groupedQuestions(questionsToAnswer), [questionsToAnswer])
   const pageGroups = useMemo(() => questionsByPage(questionsToAnswer), [questionsToAnswer])
-  const visiblePageIndex = Math.min(activePageIndex, Math.max(pageGroups.length - 1, 0))
-  const activePage = pageGroups[visiblePageIndex]
-  const answeredRequiredCount = questionsToAnswer.filter(
-    (question) => question.required && !isMissingRequired(question, responses[question.id]),
-  ).length
-  const requiredCount = questionsToAnswer.filter((question) => question.required).length
-  const progressPercent = requiredCount > 0 ? Math.round((answeredRequiredCount / requiredCount) * 100) : 0
+  const steps: StepDefinition[] = [...pageGroups.map((page) => ({ id: page.id, title: page.title })), { id: 'review', title: 'Review' }]
+  const reviewIndex = pageGroups.length
+  const currentStep = Math.min(progress.step, reviewIndex)
+  const activePage = currentStep < reviewIndex ? pageGroups[currentStep] : null
 
   if (!draft) {
     if (completedSessionId) {
@@ -194,6 +183,34 @@ export function QuestionnairePage() {
   }
 
   const activeDraft = draft
+  const missingOn = (pageIndex: number) =>
+    pageGroups[pageIndex]?.questions.filter((question) => isMissingRequired(question, responses[question.id])) ?? []
+  const allMissing = pageGroups.flatMap((_, index) => missingOn(index))
+
+  function goTo(step: number) {
+    setError('')
+    setProgress((current) => ({ step, furthest: Math.max(current.furthest, step) }))
+    window.requestAnimationFrame(() => {
+      headingRef.current?.focus()
+      headingRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    })
+  }
+
+  function next() {
+    if (!activePage) return
+    const missing = missingOn(currentStep)
+    if (missing.length > 0) {
+      setAttemptedPages((current) => new Set(current).add(activePage.id))
+      setError(
+        missing.length === 1
+          ? `Answer ${missing[0].code} to continue.`
+          : `Answer the ${missing.length} required questions on this page to continue: ${missing.map((question) => question.code).join(', ')}.`,
+      )
+      window.requestAnimationFrame(() => document.getElementById(`question-${missing[0].id}`)?.focus())
+      return
+    }
+    goTo(currentStep + 1)
+  }
 
   function normalizedResponses(): QuestionnaireResponse {
     return Object.fromEntries(
@@ -215,20 +232,15 @@ export function QuestionnairePage() {
 
   async function saveSession(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const missingQuestions = questions.filter((question) => isMissingRequired(question, responses[question.id]))
-
-    if (missingQuestions.length > 0) {
-      setSubmitAttempted(true)
-      const firstMissing = missingQuestions[0]
-      const pageIndex = pageGroups.findIndex((page) => page.questions.some((q) => q.id === firstMissing.id))
-      if (pageIndex !== -1) {
-        setActivePageIndex(pageIndex)
-      }
-      const labels = missingQuestions.map((q) => {
-        const page = pageGroups.find((p) => p.questions.some((pq) => pq.id === q.id))
-        return `${q.code} in "${page ? page.title : 'General'}"`
-      }).join(', ')
-      setError(`Answer all required questionnaire items before saving the session. Unanswered: ${labels}`)
+    if (currentStep < reviewIndex) {
+      next()
+      return
+    }
+    if (allMissing.length > 0) {
+      const firstPage = pageGroups.findIndex((_, index) => missingOn(index).length > 0)
+      setAttemptedPages(new Set(pageGroups.map((page) => page.id)))
+      setError(`Some required questions are unanswered: ${allMissing.map((question) => question.code).join(', ')}. Go back to answer them.`)
+      if (firstPage !== -1) goTo(firstPage)
       return
     }
 
@@ -239,7 +251,7 @@ export function QuestionnairePage() {
       try {
         await api.createRecord(token, 'lab-sessions', session)
       } catch {
-        setError('The session could not be saved. Your answers are kept on this page; check your connection and try again.')
+        setError('The session could not be saved. Your answers are kept; check your connection and try again.')
         setIsSaving(false)
         return
       }
@@ -247,47 +259,50 @@ export function QuestionnairePage() {
     }
     setCompletedSessionId(session.sessionId)
     clearResponses()
+    clearProgress()
     if (user) removeDraft(`lab.${user.userId}`)
     clearDraft()
     notifyRecordsChanged()
     navigate(`/history/${session.sessionId}`)
   }
 
+  function statusFor(index: number): StepStatus {
+    if (index === currentStep) return 'current'
+    if (index < reviewIndex && attemptedPages.has(pageGroups[index].id) && missingOn(index).length > 0) return 'error'
+    if (index <= progress.furthest) return index < reviewIndex && missingOn(index).length > 0 ? 'upcoming' : 'complete'
+    return 'upcoming'
+  }
+
   return (
-    <form className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(300px,0.8fr)]" onSubmit={saveSession}>
-      <Panel eyebrow="Module 1" title="Standard questionnaire">
-        <p className="text-sm leading-6 text-slate-600">
-          These questions come from EndoBridge's predefined questionnaire bank. Biomarker values
-          only decide which fixed questions are displayed; AI does not create questions.
-        </p>
+    <form className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(300px,0.8fr)]" noValidate onSubmit={saveSession}>
+      <Panel
+        description="Questions come from a fixed list. Your lab values only decide which ones appear; AI does not write questions."
+        title="Cycle and symptom questions"
+      >
+        {resumedAt ? (
+          <Notice className="mb-4" tone="info">
+            Picking up where you left off (saved {formatSavedAt(resumedAt)}).
+          </Notice>
+        ) : null}
 
-        <div className="mt-5 flex flex-wrap gap-2 border-y border-slate-200 py-4">
-          <span className="rounded-full bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700">
-            Daily context included
-          </span>
-          <span className="rounded-full bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">
-            Page {visiblePageIndex + 1} of {pageGroups.length}
-          </span>
-          <span className="rounded-full bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
-            {progressPercent}% required answers complete
-          </span>
-        </div>
+        <Stepper
+          currentIndex={currentStep}
+          label="Questionnaire sections"
+          onSelect={(index) => {
+            if (index <= progress.furthest) goTo(index)
+          }}
+          statusFor={statusFor}
+          steps={steps}
+        />
 
-        <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100">
-          <div
-            className="h-full rounded-full bg-indigo-600 transition-all"
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
-
-        <div className="mt-5 space-y-7">
+        <div className="mt-6">
           {activePage ? (
-            <section className="space-y-4" key={activePage.id}>
+            <section aria-labelledby="questionnaire-step-heading" className="space-y-4" key={activePage.id}>
               <div>
-                <h2 className="text-sm font-semibold text-slate-950">
+                <h2 className="text-base font-semibold text-slate-950 focus:outline-none" id="questionnaire-step-heading" ref={headingRef} tabIndex={-1}>
                   {activePage.title}
                 </h2>
-                <p className="text-xs leading-5 text-slate-500">
+                <p className="text-sm leading-6 text-slate-600">
                   {activePage.description} {activePage.questions.length}{' '}
                   {activePage.questions.length === 1 ? 'question' : 'questions'}.
                 </p>
@@ -305,49 +320,70 @@ export function QuestionnairePage() {
                   question={question}
                   value={responses[question.id]}
                   error={
-                    submitAttempted && isMissingRequired(question, responses[question.id])
-                      ? 'This question is required.'
+                    attemptedPages.has(activePage.id) && isMissingRequired(question, responses[question.id])
+                      ? 'Answer this question to continue.'
                       : undefined
                   }
                 />
               ))}
             </section>
-          ) : null}
-          </div>
-
-        {error ? <p className="mt-4 text-sm text-rose-700">{error}</p> : null}
-
-        <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-slate-200 pt-4">
-          {visiblePageIndex > 0 ? (
-            <SecondaryButton onClick={() => setActivePageIndex((current) => current - 1)} type="button">
-              Back
-            </SecondaryButton>
-          ) : null}
-          {visiblePageIndex < pageGroups.length - 1 ? (
-            <PrimaryButton
-              onClick={() => {
-                const currentPage = pageGroups[visiblePageIndex]
-                const missingOnPage = currentPage.questions.filter((q) => isMissingRequired(q, responses[q.id]))
-                if (missingOnPage.length > 0) {
-                  setSubmitAttempted(true)
-                  const labels = missingOnPage.map((q) => q.code).join(', ')
-                  setError(`Please answer the required question(s) on this page: ${labels}`)
-                  return
-                }
-                setError('')
-                setActivePageIndex((current) => current + 1)
-              }}
-              type="button"
-            >
-              Next section
-            </PrimaryButton>
           ) : (
-            <PrimaryButton disabled={isSaving} type="submit">
-              <Save size={18} />
-              Save session
-            </PrimaryButton>
+            <section aria-labelledby="questionnaire-step-heading">
+              <h2 className="text-base font-semibold text-slate-950 focus:outline-none" id="questionnaire-step-heading" ref={headingRef} tabIndex={-1}>
+                Review your answers
+              </h2>
+              <p className="text-sm leading-6 text-slate-600">
+                Check everything before saving. Saving creates the lab session in your history.
+              </p>
+              <div className="mt-4 space-y-4">
+                {pageGroups.map((page, pageIndex) => (
+                  <section className="rounded-[12px] border border-slate-200" key={page.id}>
+                    <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5">
+                      <h3 className="text-sm font-semibold text-slate-950">{page.title}</h3>
+                      <button
+                        className="text-sm font-semibold text-indigo-700 hover:underline focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-100"
+                        onClick={() => goTo(pageIndex)}
+                        type="button"
+                      >
+                        Edit<span className="sr-only"> {page.title}</span>
+                      </button>
+                    </div>
+                    <dl className="divide-y divide-slate-100">
+                      {page.questions.map((question) => {
+                        const answer = formatAnswer(responses[question.id])
+                        const missing = isMissingRequired(question, responses[question.id])
+                        return (
+                          <div className="grid gap-1 px-4 py-2.5 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:gap-4" key={question.id}>
+                            <dt className="text-slate-600">{question.label}</dt>
+                            <dd className={missing ? 'font-medium text-rose-700' : answer ? 'text-slate-950' : 'text-slate-500'}>
+                              {missing ? 'Required, not answered' : answer || 'Skipped'}
+                            </dd>
+                          </div>
+                        )
+                      })}
+                    </dl>
+                  </section>
+                ))}
+              </div>
+            </section>
           )}
         </div>
+
+        <div aria-live="polite">{error ? <Notice className="mt-4" tone="error">{error}</Notice> : null}</div>
+
+        <StepNav
+          final={
+            activePage ? undefined : (
+              <PrimaryButton disabled={isSaving} type="submit">
+                <Save size={18} />
+                {isSaving ? 'Saving…' : 'Save session'}
+              </PrimaryButton>
+            )
+          }
+          nextLabel={currentStep === reviewIndex - 1 ? 'Review answers' : 'Next section'}
+          onBack={currentStep > 0 ? () => goTo(currentStep - 1) : () => navigate('/lab')}
+          onNext={activePage ? next : undefined}
+        />
       </Panel>
 
       <Panel title="Session context">
@@ -373,35 +409,47 @@ export function QuestionnairePage() {
             <dd className="text-slate-600">
               {typeof responses['q4-cycle-regularity-3-months'] === 'string'
                 ? responses['q4-cycle-regularity-3-months']
-                : 'Answer the cycle timing question'}
+                : 'Not answered yet'}
             </dd>
           </div>
           <div>
-            <dt className="font-medium text-slate-900">Flagged biomarkers</dt>
+            <dt className="font-medium text-slate-900">Outside general ranges</dt>
             <dd className="text-slate-600">
               {activeDraft.validation.flags.length > 0
                 ? activeDraft.validation.flags.join(', ')
-                : 'No out-of-range biomarkers'}
+                : 'None'}
             </dd>
           </div>
           <div>
-            <dt className="font-medium text-slate-900">Question bank</dt>
+            <dt className="font-medium text-slate-900">Questions</dt>
             <dd className="text-slate-600">
-              {questionsToAnswer.length} fixed questions to answer across {pageGroups.length} questionnaire pages.
-            </dd>
-          </div>
-          <div>
-            <dt className="font-medium text-slate-900">Section counts</dt>
-            <dd className="text-slate-600">
-              {Object.entries(questionGroups)
-                .map(([level, groupQuestions]) => `${sectionLabels[level as QuestionDefinition['level']]}: ${groupQuestions.length}`)
-                .join('; ')}
+              {questionsToAnswer.length} across {pageGroups.length} sections, {questionsToAnswer.filter((question) => question.required).length} required.
             </dd>
           </div>
         </dl>
       </Panel>
     </form>
   )
+}
+
+function formatAnswer(value: string | string[] | undefined) {
+  if (Array.isArray(value)) return value.join(', ')
+  return value?.trim() ?? ''
+}
+
+function hasAnswers(value: ResponseDraft | null) {
+  return Boolean(value && Object.values(value).some((answer) => (Array.isArray(answer) ? answer.length > 0 : Boolean(answer?.trim()))))
+}
+
+function storedResponsesSnapshot(key: string): ResponseDraft | null {
+  try {
+    const raw = window.localStorage.getItem(`endobridge.draft.${key}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { v?: number; value?: ResponseDraft }
+    return parsed?.v === 1 ? parsed.value ?? null : (parsed as ResponseDraft)
+  } catch {
+    return null
+  }
 }
 
 function QuestionField({
@@ -429,6 +477,7 @@ function QuestionField({
         <select
           aria-label={question.label}
           className={fieldControlClass}
+          id={`question-${question.id}`}
           onChange={(event) => onChange(event.target.value)}
           value={typeof value === 'string' ? value : ''}
         >
@@ -466,6 +515,7 @@ function QuestionField({
         <input
           aria-label={question.label}
           className={fieldControlClass}
+          id={`question-${question.id}`}
           onChange={(event) => onChange(event.target.value)}
           type={question.type}
           value={typeof value === 'string' ? value : ''}
@@ -473,6 +523,7 @@ function QuestionField({
       ) : (
         <textarea
           aria-label={question.label}
+          id={`question-${question.id}`}
           className={`${fieldControlClass} min-h-24`}
           onChange={(event) => onChange(event.target.value)}
           value={typeof value === 'string' ? value : ''}

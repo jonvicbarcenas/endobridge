@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "frontend/src/pages/DailyLogsPage.tsx"
+        ],
+        "createdAt": "2026-12-06T14:20:23.077Z",
+        "reason": "Claude triage: indigo-* is remapped to a rose scale in frontend/src/index.css; renders rose (verified in browser screenshots), not purple/violet"
+      }
+    ]
+  }
+}

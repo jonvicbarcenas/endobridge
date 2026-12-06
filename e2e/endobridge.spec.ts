@@ -43,22 +43,36 @@ async function selectFirstRealOption(locator: Locator) {
 }
 
 async function completeQuestionnaire(page: import('@playwright/test').Page) {
-  for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+  // Answers can reveal or hide follow-up questions, so each pass re-queries the
+  // form and skips any element that was removed in the meantime.
+  async function fillVisible() {
+    const quick = { timeout: 1_000 }
+    const attempt = async (work: () => Promise<unknown>) => {
+      try {
+        await work()
+      } catch {
+        // Element detached by a conditional question; the next pass catches up.
+      }
+    }
     for (const input of await page.locator('form input[type="number"]').all()) {
-      if (!(await input.inputValue())) await input.fill('1')
+      await attempt(async () => { if (!(await input.inputValue(quick))) await input.fill('1', quick) })
     }
     for (const input of await page.locator('form input[type="date"]').all()) {
-      if (!(await input.inputValue())) await input.fill('2026-05-01')
+      await attempt(async () => { if (!(await input.inputValue(quick))) await input.fill('2026-05-01', quick) })
     }
     for (const select of await page.locator('form select').all()) {
-      if (!(await select.inputValue())) await selectFirstRealOption(select)
+      await attempt(async () => { if (!(await select.inputValue(quick))) await selectFirstRealOption(select) })
     }
     for (const checkbox of await page.locator('form input[type="checkbox"]').all()) {
-      if (!(await checkbox.isChecked())) await checkbox.check()
+      await attempt(async () => { if (!(await checkbox.isChecked(quick))) await checkbox.check(quick) })
     }
     for (const textarea of await page.locator('form textarea').all()) {
-      if (!(await textarea.inputValue())) await textarea.fill('No additional concerns')
+      await attempt(async () => { if (!(await textarea.inputValue(quick))) await textarea.fill('No additional concerns', quick) })
     }
+  }
+
+  for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+    for (let pass = 0; pass < 3; pass += 1) await fillVisible()
 
     const nextButton = page.getByRole('button', { name: 'Next section' })
     if (await nextButton.isVisible()) {
@@ -66,6 +80,9 @@ async function completeQuestionnaire(page: import('@playwright/test').Page) {
       continue
     }
 
+    // Last section leads to a review of every answer before saving.
+    await page.getByRole('button', { name: 'Review answers' }).click()
+    await expect(page.getByRole('heading', { name: 'Review your answers' })).toBeVisible()
     await page.getByRole('button', { name: 'Save session' }).click()
     return
   }
@@ -111,14 +128,25 @@ test('registers, accepts terms, tracks monitoring data, uploads PDF, and shows h
     mimeType: 'application/pdf',
     buffer: pdfBuffer(),
   })
-  await expect(page.getByText(/PDF stored|PDF scanned|personal record/i)).toBeVisible()
+  await expect(page.getByText('Scan complete')).toBeVisible()
   await page.getByRole('button', { name: 'Apply extracted values' }).click()
-  await page.getByLabel('Age').fill('28')
-  await page.getByLabel('AMH').fill('7.2')
-  await page.getByLabel('LH/FSH ratio').fill('1.7')
-  await page.getByLabel('DHEAS').fill('320')
+  // The lab form is split into steps; each Next validates only its own step.
+  const labSteps: [string, [string, string][]][] = [
+    ['Next: Cholesterol & fats', [['Age', '28'], ['Weight in kilograms', '65'], ['Height in centimeters', '160']]],
+    ['Next: Blood sugar', [['Total cholesterol', '190'], ['HDL-C (good cholesterol)', '55'], ['LDL-C (bad cholesterol)', '132'], ['Triglycerides', '130']]],
+    ['Next: Hormones & thyroid', [['Fasting glucose', '101'], ['HbA1c', '5.3']]],
+    ['Next: Review', [['Total testosterone', '62'], ['TSH', '2'], ['Free T3', '3'], ['Free T4', '1.2']]],
+  ]
+  for (const [nextLabel, fields] of labSteps) {
+    for (const [label, value] of fields) {
+      const input = page.getByLabel(label, { exact: true })
+      if (!(await input.inputValue())) await input.fill(value)
+    }
+    await page.getByRole('button', { name: nextLabel }).click()
+  }
+  await expect(page.getByRole('heading', { name: 'Review' })).toBeVisible()
   await page.getByRole('button', { name: 'Continue to questionnaire' }).click()
-  await expect(page.getByText('Standard questionnaire')).toBeVisible()
+  await expect(page.getByText('Cycle and symptom questions')).toBeVisible()
 
   await completeQuestionnaire(page)
   await expect(page).toHaveURL(/history\//)
@@ -138,11 +166,13 @@ test('registers, accepts terms, tracks monitoring data, uploads PDF, and shows h
 
   await page.goto('/daily')
   await page.getByLabel('Symptoms note').fill('Mild fatigue')
+  await page.getByRole('button', { name: 'Skip to review' }).click()
+  await expect(page.getByText('Mild fatigue')).toBeVisible()
   await page.getByRole('button', { name: 'Save daily log' }).click()
   await expect(page.getByText('Daily wellness log saved to your account.')).toBeVisible()
 
   await page.goto('/history')
-  await expect(page.getByText('Account history')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Lab sessions' })).toBeVisible()
   await expect(page.getByText(/1 daily logs?/)).toBeVisible()
   await expect(page.getByText(/1 lab result file/)).toBeVisible()
 

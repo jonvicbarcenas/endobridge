@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   GeminiApiError,
   UnsafeGeminiOutputError,
@@ -20,6 +20,18 @@ import {
   validateTermsRequest,
 } from '../src/monitoringSchemas.js'
 import { dataRecordId, isMonitoringCollection, protectedDatabase } from '../src/protectedDatabase.js'
+import {
+  createTransports,
+  dispatchDueReminders,
+  listDeliveries,
+  listSubscriptions,
+  readSettings,
+  removeSubscription,
+  saveSettings,
+  saveSubscription,
+  sendTestReminder,
+  type ReminderTransports,
+} from '../src/reminders.js'
 import { scoreSession } from '../../frontend/src/engines/scoringEngine.js'
 import type { DailyLogRecord, LabDocumentRecord } from '../../frontend/src/types/monitoring.js'
 import type { LabSession } from '../../frontend/src/types/session.js'
@@ -39,6 +51,22 @@ const collectionByPath = new Map<string, string>([
 ])
 
 class RateLimitExceededError extends Error {}
+
+let reminderTransports: ReminderTransports | null = null
+/** Shared reminder transports; tests can swap them out. */
+export function getReminderTransports() {
+  reminderTransports ??= createTransports()
+  return reminderTransports
+}
+export function setReminderTransportsForTesting(transports: ReminderTransports | null) {
+  reminderTransports = transports
+}
+
+function constantTimeEquals(left: string, right: string) {
+  const a = createHash('sha256').update(left).digest()
+  const b = createHash('sha256').update(right).digest()
+  return timingSafeEqual(a, b)
+}
 
 function requestClientKey(req: IncomingMessage) {
   const forwardedFor = req.headers['x-forwarded-for']
@@ -142,7 +170,68 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return
     }
 
+    // Called by a scheduler (Vercel Cron sends GET with the CRON_SECRET bearer token).
+    if (scope === 'reminders' && action === 'dispatch') {
+      if (req.method !== 'POST' && req.method !== 'GET') throw new Error('method not allowed')
+      const secret = process.env.CRON_SECRET
+      const provided = req.headers.authorization?.replace(/^Bearer\s+/i, '') ?? ''
+      if (!secret || !provided || !constantTimeEquals(provided, secret)) {
+        sendJson(res, 401, { error: 'unauthorized' })
+        return
+      }
+      sendJson(res, 200, await dispatchDueReminders(protectedDatabase, getReminderTransports()))
+      return
+    }
+
     const user = await authenticate(req)
+
+    if (scope === 'reminders') {
+      if (!(await protectedDatabase.hasAcceptedTerms(user.userId))) {
+        sendJson(res, 403, { error: 'terms acceptance required' })
+        return
+      }
+      const transports = getReminderTransports()
+
+      if (action === 'settings' && req.method === 'GET') {
+        sendJson(res, 200, {
+          settings: await readSettings(protectedDatabase, user.userId),
+          available: { push: Boolean(transports.push) },
+          pushPublicKey: transports.pushPublicKey,
+          devices: (await listSubscriptions(protectedDatabase, user.userId)).map((entry) => ({
+            subscriptionId: entry.subscriptionId,
+            deviceLabel: entry.deviceLabel,
+            createdAt: entry.createdAt,
+          })),
+        })
+        return
+      }
+      if (action === 'settings' && req.method === 'PUT') {
+        sendJson(res, 200, { settings: await saveSettings(protectedDatabase, user.userId, await readJson(req)) })
+        return
+      }
+      if (action === 'push-subscription' && req.method === 'POST') {
+        await enforceRateLimit(user.userId, 'push-subscription', 20, 60 * 60 * 1000)
+        const subscription = await saveSubscription(protectedDatabase, user.userId, await readJson(req))
+        sendJson(res, 201, { subscriptionId: subscription.subscriptionId })
+        return
+      }
+      if (action === 'push-subscription' && req.method === 'DELETE') {
+        sendJson(res, 200, await removeSubscription(protectedDatabase, user.userId, await readJson(req)))
+        return
+      }
+      if (action === 'test' && req.method === 'POST') {
+        await enforceRateLimit(user.userId, 'reminder-test', 5, 10 * 60 * 1000)
+        sendJson(res, 200, await sendTestReminder(protectedDatabase, transports, user.userId))
+        return
+      }
+      if (action === 'deliveries' && req.method === 'GET') {
+        sendJson(res, 200, { deliveries: await listDeliveries(protectedDatabase, user.userId) })
+        return
+      }
+      if (action === 'settings' || action === 'push-subscription' || action === 'test' || action === 'deliveries') {
+        throw new Error('method not allowed')
+      }
+    }
 
     if (scope === 'auth' && action === 'me') {
       sendJson(

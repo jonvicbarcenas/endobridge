@@ -44,14 +44,14 @@ const steps: TourStep[] = [
   },
   {
     title: '3. Log your day (optional)',
-    body: 'Daily Logs record sleep, mood, stress, cycle events, and symptoms. Your last 7 days show up as a weekly summary on the Dashboard.',
+    body: 'Daily Logs record sleep, mood, stress, cycle events, and symptoms. The Dashboard charts them by week, month, or year.',
     where: 'Menu → Daily Logs. Use the tabs at the top of the form to switch sections.',
     icon: CalendarDays,
     to: '/daily',
   },
   {
     title: '4. Set medication reminders',
-    body: 'Add reminders for medicines your clinician already prescribed. Choose the form (tablet, syrup, injection...) and dose unit, then turn on browser alerts.',
+    body: 'Add reminders for medicines your clinician already prescribed. Choose the form (tablet, syrup, injection...) and dose unit, then choose how to be reminded: in the app or as a notification on your device.',
     where: 'Menu → Medication Reminders. A 7-day calendar shows what is coming up.',
     icon: Pill,
     to: '/medications',

@@ -14,6 +14,34 @@ export interface StoredRecord<T> {
   data: T
 }
 
+export type ReminderChannel = 'push'
+export type ReminderDeliveryStatus = 'sent' | 'failed' | 'skipped'
+
+export interface ReminderSettings {
+  push: boolean
+  includeMedicationName: boolean
+  updatedAt: string
+}
+
+export interface ReminderSettingsResponse {
+  settings: ReminderSettings
+  available: Record<ReminderChannel, boolean>
+  pushPublicKey: string | null
+  devices: { subscriptionId: string; deviceLabel: string; createdAt: string }[]
+}
+
+export interface ReminderDelivery {
+  deliveryId: string
+  medId: string
+  dueAt: string
+  channel: ReminderChannel
+  status: ReminderDeliveryStatus
+  attempts: number
+  detail: string
+  updatedAt: string
+  test?: boolean
+}
+
 export class BackendApiError extends Error {
   readonly status: number
 
@@ -132,6 +160,45 @@ export class BackendAPIService {
       token,
       body: JSON.stringify({ deletedDataType }),
     })
+  }
+
+  getReminderSettings(token: string) {
+    return request<ReminderSettingsResponse>('/reminders/settings', { token })
+  }
+
+  saveReminderSettings(token: string, settings: Pick<ReminderSettings, 'push' | 'includeMedicationName'>) {
+    return request<{ settings: ReminderSettings }>('/reminders/settings', {
+      method: 'PUT',
+      token,
+      body: JSON.stringify(settings),
+    })
+  }
+
+  savePushSubscription(token: string, subscription: PushSubscriptionJSON & { deviceLabel?: string }) {
+    return request<{ subscriptionId: string }>('/reminders/push-subscription', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(subscription),
+    })
+  }
+
+  removePushSubscription(token: string, endpoint: string) {
+    return request<{ removed: true }>('/reminders/push-subscription', {
+      method: 'DELETE',
+      token,
+      body: JSON.stringify({ endpoint }),
+    })
+  }
+
+  sendTestReminder(token: string) {
+    return request<{ channels: ReminderChannel[]; results: Partial<Record<ReminderChannel, { status: ReminderDeliveryStatus; detail: string }>> }>(
+      '/reminders/test',
+      { method: 'POST', token },
+    )
+  }
+
+  listReminderDeliveries(token: string) {
+    return request<{ deliveries: ReminderDelivery[] }>('/reminders/deliveries', { token })
   }
 
   logout(token: string) {

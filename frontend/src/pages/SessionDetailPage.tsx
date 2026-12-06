@@ -3,9 +3,10 @@ import { ArrowLeft, AlertTriangle, Sparkles } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { InsightReport } from '../components/InsightReport'
 import { SymptomSeverityBadge } from '../components/SymptomSeverityBadge'
-import { Panel, PrimaryButton, StatusBadge } from '../components/ui'
+import { ResultRangeBars } from '../components/LabCharts'
+import { Notice, Panel, PrimaryButton, StatusBadge } from '../components/ui'
 import { questionBank } from '../config/questionBank'
-import { assayDependentBiomarkers, referenceRanges } from '../config/referenceRanges'
+import { referenceRanges } from '../config/referenceRanges'
 import { buildSessionSymptomHistory } from '../engines/symptomHistoryEngine'
 import { InsufficientDataError, scoreSession } from '../engines/scoringEngine'
 import { notifyRecordsChanged } from '../context/records'
@@ -21,15 +22,14 @@ import type {
   SymptomEntry,
 } from '../types/session'
 
-function rangeLabel(direction?: string) {
-  if (direction === 'low') return 'below expected range'
-  if (direction === 'high') return 'above expected range'
-  if (direction === 'normal') return 'within expected range'
-  return 'not available'
+function questionLabel(questionId: string) {
+  return questionBank.find((question) => question.id === questionId)?.label ?? 'Other answer'
 }
 
-function questionLabel(questionId: string) {
-  return questionBank.find((question) => question.id === questionId)?.label ?? questionId
+function formatAnswer(answer: unknown) {
+  if (answer === null || answer === undefined || answer === '') return 'Skipped'
+  if (Array.isArray(answer)) return answer.length ? answer.join(', ') : 'Skipped'
+  return String(answer)
 }
 
 export function SessionDetailPage() {
@@ -42,6 +42,7 @@ export function SessionDetailPage() {
   const [labDocuments, setLabDocuments] = useState<LabDocumentRecord[]>([])
   const [medications, setMedications] = useState<MedicationRecord[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [isGeneratingReport, setIsGeneratingReport] = useState(false)
   const [reportError, setReportError] = useState<string | null>(null)
   const activeMedications = medications.filter((medication) => medication.isActive)
@@ -64,13 +65,29 @@ export function SessionDetailPage() {
         setLabDocuments(nextLabDocuments)
         setMedications(nextMedications)
       })
+      .catch(() => setLoadFailed(true))
       .finally(() => setIsLoading(false))
   }, [api, sessionId, token])
 
   if (isLoading) {
     return (
       <Panel title="Loading session">
-        <p className="text-sm text-slate-600">Loading account-backed monitoring data...</p>
+        <p className="text-sm text-slate-600">Loading this lab session…</p>
+      </Panel>
+    )
+  }
+
+  if (loadFailed) {
+    return (
+      <Panel title="Session could not be loaded">
+        <Notice tone="error">Check your connection, then refresh the page to try again.</Notice>
+        <Link
+          className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-[10px] border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          to="/history"
+        >
+          <ArrowLeft size={17} />
+          Back to history
+        </Link>
       </Panel>
     )
   }
@@ -82,7 +99,7 @@ export function SessionDetailPage() {
           This session is no longer available in your account.
         </p>
         <Link
-          className="mt-4 inline-flex h-10 items-center gap-2 rounded-md bg-slate-950 px-3 text-sm font-medium text-white hover:bg-slate-800"
+          className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-[10px] bg-slate-950 px-4 text-sm font-semibold text-white hover:bg-slate-800"
           to="/history"
         >
           <ArrowLeft size={17} />
@@ -92,9 +109,15 @@ export function SessionDetailPage() {
     )
   }
 
-  const biomarkerEntries = Object.entries(session.biomarkers).filter(
-    (entry): entry is [BiomarkerKey, BiomarkerEntry] => Boolean(entry[1]) && !['amh', 'lhFshRatio', 'dheas'].includes(entry[0]),
-  )
+  // Retired markers from older sessions are kept in storage but not shown.
+  const displayedSession: LabSession = {
+    ...session,
+    biomarkers: Object.fromEntries(
+      Object.entries(session.biomarkers).filter(
+        (entry): entry is [BiomarkerKey, BiomarkerEntry] => Boolean(entry[1]) && !['amh', 'lhFshRatio', 'dheas'].includes(entry[0]),
+      ),
+    ),
+  }
   const sessionSymptomRows = buildSessionSymptomHistory([session], symptoms)[0]?.rows ?? []
 
   let synthesis: SynthesisOutput | null = null
@@ -146,7 +169,7 @@ export function SessionDetailPage() {
     <section className="space-y-6">
       <div>
         <Link
-          className="inline-flex h-10 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          className="inline-flex min-h-11 items-center gap-2 rounded-[10px] border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
           to="/history"
         >
           <ArrowLeft size={17} />
@@ -154,7 +177,7 @@ export function SessionDetailPage() {
         </Link>
       </div>
 
-      <Panel title="Session detail">
+      <Panel title={`Lab session, ${new Date(session.timestamp).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`}>
         <dl className="grid gap-3 text-sm md:grid-cols-4">
           <div>
             <dt className="font-medium text-slate-900">Saved</dt>
@@ -189,7 +212,7 @@ export function SessionDetailPage() {
         {synthesis && synthesis.labDocumentContext.length > 0 ? (
           <div className="grid gap-3 md:grid-cols-2">
             {synthesis.labDocumentContext.map((document) => (
-              <div className="rounded-md border border-slate-200 bg-slate-50 p-3" key={document.documentId}>
+              <div className="rounded-[12px] border border-slate-200 bg-slate-50 p-3" key={document.documentId}>
                 <p className="text-sm font-semibold text-slate-950">{document.fileName}</p>
                 <p className="mt-1 text-sm text-slate-600">{document.scanMessage}</p>
                 {document.extractedTextPreview ? (
@@ -207,15 +230,15 @@ export function SessionDetailPage() {
         )}
       </Panel>
 
-      <Panel title="Daily logs used in AI interpretation">
+      <Panel title="Daily logs included in the report">
         <p className="mb-3 text-sm leading-6 text-slate-600">
-          EndoBridge automatically includes daily logs from 7 days before through 3 days after this
-          lab session. Daily logs remain independent records.
+          Logs from 7 days before to 3 days after this session are summarised in the report. Your
+          logs themselves are not changed.
         </p>
         {synthesis && synthesis.dailyLogSummary.length > 0 ? (
           <div className="space-y-3">
             {synthesis.dailyLogSummary.map((log) => (
-              <div className="rounded-md border border-slate-200 bg-slate-50 p-3" key={log.logId}>
+              <div className="rounded-[12px] border border-slate-200 bg-slate-50 p-3" key={log.logId}>
                 <p className="text-sm font-semibold text-slate-950">
                   {new Date(log.date).toLocaleDateString()}
                 </p>
@@ -225,47 +248,30 @@ export function SessionDetailPage() {
           </div>
         ) : (
           <p className="text-sm text-slate-600">
-            No daily logs fall inside this lab session's AI context window.
+            No daily logs fall within 7 days before or 3 days after this session.
           </p>
         )}
       </Panel>
 
-      <Panel title="Biomarker panel">
-        <div className="grid gap-3 md:grid-cols-2">
-          {biomarkerEntries.map(([key, entry]) => (
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-3" key={key}>
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-950">{referenceRanges[key].label}</p>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {entry.value} {entry.unit}
-                  </p>
-                </div>
-                <StatusBadge tone={assayDependentBiomarkers.has(key)
-                  ? 'neutral'
-                  : entry.isFlagged ? 'warning' : 'success'}>
-                  {assayDependentBiomarkers.has(key)
-                    ? 'clinician review'
-                    : rangeLabel(entry.direction)}
-                </StatusBadge>
-              </div>
-            </div>
-          ))}
-        </div>
+      <Panel
+        description="Each bar shows the general reference range (green) and where your value sits. Testosterone, insulin and thyroid ranges differ between labs, so compare those with the range on your report."
+        title="Results compared with reference ranges"
+      >
+        <ResultRangeBars session={displayedSession} />
+        <p className="mt-4 text-sm">
+          <Link className="font-semibold text-indigo-700 hover:underline" to="/history">
+            See how these values changed over time
+          </Link>
+        </p>
       </Panel>
 
       <Panel title="Questionnaire answers">
         {session.questionnaire && Object.keys(session.questionnaire).length > 0 ? (
           <dl className="space-y-3 text-sm">
             {Object.entries(session.questionnaire).map(([questionId, answer]) => (
-              <div className="rounded-md bg-slate-50 p-3" key={questionId}>
+              <div className="rounded-[12px] bg-slate-50 p-3" key={questionId}>
                 <dt className="font-medium text-slate-900">{questionLabel(questionId)}</dt>
-                <dd className="mt-1 text-slate-600">
-                  <code className="mr-2 rounded bg-white px-1 py-0.5 text-xs text-slate-500">
-                    {questionId}
-                  </code>
-                  {String(answer ?? 'No answer')}
-                </dd>
+                <dd className="mt-1 text-slate-600">{formatAnswer(answer)}</dd>
               </div>
             ))}
           </dl>
@@ -278,7 +284,7 @@ export function SessionDetailPage() {
         {sessionSymptomRows.length > 0 ? (
           <div className="grid gap-3 md:grid-cols-2">
             {sessionSymptomRows.map((symptom) => (
-              <div className="rounded-md border border-slate-200 bg-slate-50 p-3" key={symptom.symptomKey}>
+              <div className="rounded-[12px] border border-slate-200 bg-slate-50 p-3" key={symptom.symptomKey}>
                 <div className="flex items-start justify-between gap-3">
                   <p className="text-sm font-semibold text-slate-950">
                     {symptom.label}
@@ -306,47 +312,47 @@ export function SessionDetailPage() {
         )}
       </Panel>
 
-      <Panel title="Medication reminder context">
+      <Panel title="Medication reminders">
         <p className="text-sm font-medium text-slate-900">
           {activeMedications.length}{' '}
-          {activeMedications.length === 1 ? 'active account reminder' : 'active account reminders'}
+          {activeMedications.length === 1 ? 'active reminder' : 'active reminders'} on your account
         </p>
         <p className="mt-1 text-sm text-slate-600">
-          Medication names, dosage labels, and schedules remain in account storage but are not part
-          of the Gemini payload boundary.
+          Medication names, doses and schedules are never sent to the AI report.
         </p>
       </Panel>
 
-      <Panel title="Deterministic contributors">
+      <Panel
+        description="Ranked by how far each value is outside its range. This ranking is calculated by EndoBridge, not by AI."
+        title="Values that shape the report most"
+      >
         {contributorError === 'insufficient' ? (
-          <div className="flex gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+          <div className="flex gap-2 rounded-[12px] bg-amber-50 p-3 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 shrink-0" size={17} />
-            Contributor ranking is unavailable because this session is missing required
-            biomarker data.
+            This ranking needs the required lab values, and some are missing from this session.
           </div>
         ) : contributorError === 'unknown' ? (
-          <p className="text-sm text-rose-700">Contributor ranking could not be generated.</p>
+          <p className="text-sm text-rose-700">The ranking could not be calculated for this session.</p>
         ) : synthesis && synthesis.topContributors.length > 0 ? (
           <ol className="space-y-3">
             {synthesis.topContributors.map((contributor) => (
-              <li className="rounded-md bg-slate-50 p-3" key={contributor.key}>
+              <li className="rounded-[12px] bg-slate-50 p-3" key={contributor.key}>
                 <p className="text-sm font-semibold text-slate-950">
-                  Rank {contributor.rank}: {referenceRanges[contributor.key].label}
+                  {contributor.rank}. {referenceRanges[contributor.key].label}
                 </p>
-                <p className="mt-1 text-sm text-slate-600">Weight {contributor.weight}</p>
               </li>
             ))}
           </ol>
         ) : (
-          <p className="text-sm text-slate-600">No out-of-range contributors for this session.</p>
+          <p className="text-sm text-slate-600">No value in this session is outside its range.</p>
         )}
       </Panel>
 
-      <Panel title="Gemini insight report">
+      <Panel title="Plain-language report">
         <div className="space-y-4">
           <p className="text-sm leading-6 text-slate-600">
-            Generates a bounded observational report through the serverless proxy. Medication
-            reminder names, dosage labels, and schedules remain local and are not sent.
+            An AI-written summary of what this session&rsquo;s values and logs show. It describes
+            observations only, and EndoBridge checks the wording against safety rules before showing it.
           </p>
 
           <PrimaryButton
@@ -355,14 +361,14 @@ export function SessionDetailPage() {
           >
             <Sparkles size={17} />
             {isGeneratingReport
-              ? 'Generating insight report...'
+              ? 'Writing report…'
               : session.insightReport
-                ? 'Regenerate insight report'
-                : 'Generate insight report'}
+                ? 'Write a new report'
+                : 'Write report'}
           </PrimaryButton>
 
           {reportError ? (
-            <div className="flex gap-2 rounded-md bg-rose-50 p-3 text-sm text-rose-800">
+            <div className="flex gap-2 rounded-[12px] bg-rose-50 p-3 text-sm text-rose-800">
               <AlertTriangle className="mt-0.5 shrink-0" size={17} />
               {reportError}
             </div>
@@ -371,7 +377,7 @@ export function SessionDetailPage() {
           {session.insightReport ? (
             <InsightReport report={session.insightReport} session={session} />
           ) : (
-            <p className="text-sm text-slate-600">No AI insight report is stored for this session.</p>
+            <p className="text-sm text-slate-600">No report has been written for this session yet.</p>
           )}
         </div>
       </Panel>

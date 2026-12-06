@@ -48,6 +48,9 @@ export type MonitoringCollection =
   | 'cycleLogs'
   | 'reports'
   | 'labDocuments'
+  | 'notificationSettings'
+  | 'pushSubscriptions'
+  | 'reminderDeliveries'
 
 export interface DataDeletionRecord {
   deletionId: string

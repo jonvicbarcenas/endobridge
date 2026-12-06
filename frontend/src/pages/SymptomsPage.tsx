@@ -218,7 +218,7 @@ export function SymptomsPage() {
         />
       </div>
 
-      <Panel eyebrow="Module 3" title="Symptom tracker">
+      <Panel title="Symptom tracker">
         {sessions.length === 0 ? (
           <EmptyState title="No completed sessions yet">
             No completed monitoring sessions are stored in your account yet.

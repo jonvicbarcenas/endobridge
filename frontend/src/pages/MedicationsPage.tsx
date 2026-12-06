@@ -1,6 +1,6 @@
 import { Bell, CalendarDays, Check, Edit3, Pill, Save, Trash2 } from 'lucide-react'
 import type { FormEvent } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   calculateNextReminderAt,
   dosageUnitsByForm,
@@ -12,10 +12,12 @@ import {
 } from '../config/medications'
 import { notifyRecordsChanged } from '../context/records'
 import { useAuth } from '../context/auth'
-import { NotificationService, currentAlertMode } from '../services/notificationService'
+import { ReminderChannelsPanel } from '../components/ReminderChannelsPanel'
 import type { MedicationFrequency, MedicationRecord } from '../types/session'
 import {
   EmptyState,
+  Field,
+  Notice,
   Panel,
   PrimaryButton,
   SecondaryButton,
@@ -61,50 +63,58 @@ function isMedicationForm(value: string | undefined): value is MedicationForm {
   return Boolean(value && (medicationForms as readonly string[]).includes(value))
 }
 
+type Feedback = { tone: 'success' | 'error' | 'info'; text: string } | null
+
+function frequencyLabel(medication: MedicationRecord) {
+  if (medication.frequency === 'asNeeded') return 'As needed'
+  return `${medication.frequency === 'daily' ? 'Daily' : 'Weekly'} at ${medication.scheduleTime}`
+}
+
 export function MedicationsPage() {
   const { api, token } = useAuth()
-  const notificationService = useMemo(() => new NotificationService(), [])
   const [medications, setMedications] = useState<MedicationRecord[]>([])
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [message, setMessage] = useState('')
-  const [notificationMode, setNotificationMode] = useState<'push' | 'in-app'>(() => currentAlertMode())
+  const [feedback, setFeedback] = useState<Feedback>(null)
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; dosageAmount?: string; scheduleTime?: string }>({})
+  const [pendingId, setPendingId] = useState<string | null>(null)
 
   const activeCount = medications.filter((medication) => medication.isActive).length
+  const nextReminder = medications
+    .filter((medication) => medication.isActive && medication.nextReminderAt)
+    .map((medication) => medication.nextReminderAt as string)
+    .sort()[0]
 
-  useEffect(() => {
+  const load = useCallback(() => {
     if (!token) return
     api
       .listRecordData<MedicationRecord>(token, 'medications')
-      .then(setMedications)
-      .catch(() => setMessage('Could not load your reminders. Check your connection and refresh.'))
+      .then((records) => {
+        setMedications(records)
+        setLoadState('ready')
+      })
+      .catch(() => setLoadState('error'))
   }, [api, token])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  function updateForm(patch: Partial<typeof emptyForm>) {
+    setFeedback(null)
+    setFieldErrors((current) => {
+      const next = { ...current }
+      Object.keys(patch).forEach((key) => delete next[key as keyof typeof next])
+      return next
+    })
+    setForm((current) => ({ ...current, ...patch }))
+  }
 
   function resetForm() {
     setForm(emptyForm)
     setEditingId(null)
-  }
-
-  async function enableBrowserAlerts() {
-    const mode = await notificationService.init()
-    setNotificationMode(mode)
-    if (mode === 'push') {
-      await notificationService.sendReminder({
-        medId: 'test',
-        name: 'alerts are on',
-        dosage: 'This is a test notification',
-        scheduleTime: 'now',
-        frequency: 'daily',
-        createdAt: new Date().toISOString(),
-        nextReminderAt: null,
-        isActive: true,
-      })
-    }
-    setMessage(
-      mode === 'push'
-        ? 'Browser alerts are on. A test notification was sent. Reminders appear while EndoBridge is open in a tab.'
-        : 'Browser alerts are blocked or not supported, so reminders will show as banners inside EndoBridge. To allow alerts, enable notifications for this site in your browser settings.',
-    )
+    setFieldErrors({})
   }
 
   async function saveReminder(event: FormEvent<HTMLFormElement>) {
@@ -113,8 +123,15 @@ export function MedicationsPage() {
     const name = form.name.trim()
     const amount = form.dosageAmount.trim()
 
-    if (!name || !amount || !form.scheduleTime) {
-      setMessage('Medication name, dose amount, and schedule time are required.')
+    const errors: typeof fieldErrors = {}
+    if (!name) errors.name = 'Enter the medication name.'
+    if (!amount) errors.dosageAmount = 'Enter the dose, for example 500.'
+    if (!form.scheduleTime) errors.scheduleTime = 'Choose a time.'
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors)
+      setFeedback(null)
+      const firstField = (['name', 'dosageAmount', 'scheduleTime'] as const).find((key) => errors[key])
+      document.getElementById(`medication-${firstField}`)?.focus()
       return
     }
     const dosage = `${amount} ${form.dosageUnit}`
@@ -141,7 +158,7 @@ export function MedicationsPage() {
     try {
       await api.createRecord<MedicationRecord>(token, 'medications', medication)
     } catch {
-      setMessage('The reminder could not be saved. Check your connection and try again.')
+      setFeedback({ tone: 'error', text: 'The reminder could not be saved. Check your connection and try again.' })
       return
     }
     setMedications((current) => [
@@ -149,7 +166,7 @@ export function MedicationsPage() {
       ...current.filter((entry) => entry.medId !== medication.medId),
     ])
     resetForm()
-    setMessage('Medication reminder saved to your account.')
+    setFeedback({ tone: 'success', text: existing ? 'Reminder updated.' : 'Medication reminder saved to your account.' })
     notifyRecordsChanged()
   }
 
@@ -163,46 +180,57 @@ export function MedicationsPage() {
       scheduleTime: medication.scheduleTime,
       frequency: medication.frequency,
     })
-    setMessage('')
+    setFieldErrors({})
+    setFeedback(null)
+    document.getElementById('medication-name')?.focus()
   }
 
-  async function toggleReminder(medication: MedicationRecord) {
+  /** Saves a change to one reminder; reports failure instead of throwing. */
+  async function updateMedication(medication: MedicationRecord, updated: MedicationRecord, success: string) {
     if (!token) return
+    setPendingId(medication.medId)
+    try {
+      await api.updateRecord<MedicationRecord>(token, 'medications', medication.medId, updated)
+      setMedications((current) =>
+        current.map((entry) => (entry.medId === medication.medId ? updated : entry)),
+      )
+      setFeedback({ tone: 'success', text: success })
+      notifyRecordsChanged()
+    } catch {
+      setFeedback({ tone: 'error', text: `${medication.name} could not be updated. Check your connection and try again.` })
+    } finally {
+      setPendingId(null)
+    }
+  }
+
+  function toggleReminder(medication: MedicationRecord) {
     const isActive = !medication.isActive
-    const updated = {
-      ...medication,
-      isActive,
-      nextReminderAt: isActive
-        ? calculateNextReminderAt({
-            scheduleTime: medication.scheduleTime,
-            frequency: medication.frequency,
-          })
-        : null,
-    }
-    await api.updateRecord<MedicationRecord>(token, 'medications', medication.medId, updated)
-    setMedications((current) =>
-      current.map((entry) => (entry.medId === medication.medId ? updated : entry)),
+    void updateMedication(
+      medication,
+      {
+        ...medication,
+        isActive,
+        nextReminderAt: isActive
+          ? calculateNextReminderAt({ scheduleTime: medication.scheduleTime, frequency: medication.frequency })
+          : null,
+      },
+      isActive ? `${medication.name} reminders resumed.` : `${medication.name} reminders paused.`,
     )
-    setMessage(isActive ? 'Reminder resumed.' : 'Reminder paused.')
-    notifyRecordsChanged()
   }
 
-  async function markTaken(medication: MedicationRecord) {
-    if (!token) return
-    const updated = {
-      ...medication,
-      lastTakenAt: new Date().toISOString(),
-      nextReminderAt: calculateNextReminderAt({
-        scheduleTime: medication.scheduleTime,
-        frequency: medication.frequency,
-      }),
-    }
-    await api.updateRecord<MedicationRecord>(token, 'medications', medication.medId, updated)
-    setMedications((current) =>
-      current.map((entry) => (entry.medId === medication.medId ? updated : entry)),
+  function markTaken(medication: MedicationRecord) {
+    void updateMedication(
+      medication,
+      {
+        ...medication,
+        lastTakenAt: new Date().toISOString(),
+        nextReminderAt: calculateNextReminderAt({
+          scheduleTime: medication.scheduleTime,
+          frequency: medication.frequency,
+        }),
+      },
+      `${medication.name} marked as taken.`,
     )
-    setMessage('Marked reminder as taken today.')
-    notifyRecordsChanged()
   }
 
   async function deleteReminder(medication: MedicationRecord) {
@@ -213,83 +241,77 @@ export function MedicationsPage() {
 
     if (!confirmed) return
 
-    await api.deleteRecord(token, 'medications', medication.medId)
-    setMedications((current) => current.filter((entry) => entry.medId !== medication.medId))
-    setMessage('Medication reminder deleted.')
-    notifyRecordsChanged()
+    setPendingId(medication.medId)
+    try {
+      await api.deleteRecord(token, 'medications', medication.medId)
+      setMedications((current) => current.filter((entry) => entry.medId !== medication.medId))
+      if (editingId === medication.medId) resetForm()
+      setFeedback({ tone: 'success', text: 'Medication reminder deleted.' })
+      notifyRecordsChanged()
+    } catch {
+      setFeedback({ tone: 'error', text: `${medication.name} could not be deleted. Check your connection and try again.` })
+    } finally {
+      setPendingId(null)
+    }
   }
 
   return (
     <section className="space-y-6">
-      <div className="rounded-[14px] border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
-        <p className="font-semibold">Medication entries are user-managed.</p>
+      <Notice tone="warning">
+        <p className="font-semibold">You manage these entries.</p>
         <p>
-          EndoBridge does not validate, prescribe, recommend, adjust, or monitor medication
-          safety. Reminder alerts are best-effort and depend on browser permissions, device
-          settings, and whether the app is active.
+          EndoBridge does not check, prescribe, recommend, or adjust medication. Reminders are
+          best-effort: they depend on your device, browser permissions, and connection.
         </p>
-      </div>
+      </Notice>
 
       <div className="grid gap-3 md:grid-cols-3">
         <StatCard
-          detail="User-entered records"
+          detail="Saved to your account"
           icon={<Pill size={18} />}
-          label="Total reminders"
+          label="Reminders"
           value={medications.length.toString()}
         />
         <StatCard
-          detail="Currently enabled"
+          detail={`${medications.length - activeCount} paused`}
           icon={<Bell size={18} />}
-          label="Active reminders"
+          label="Active"
           tone="emerald"
           value={activeCount.toString()}
         />
         <StatCard
-          detail="Browser-dependent alerts"
-          icon={<Bell size={18} />}
-          label="Alert mode"
+          detail={nextReminder ? new Date(nextReminder).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }) : 'No scheduled reminders'}
+          icon={<CalendarDays size={18} />}
+          label="Next reminder"
           tone="amber"
-          value={notificationMode === 'push' ? 'Browser' : 'In-app'}
+          value={nextReminder ? new Date(nextReminder).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '—'}
         />
       </div>
 
-      <Panel eyebrow="Module 3" title="Medication reminders">
-        <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-slate-600">
-            Save physician-prescribed medication reminder labels to your account.
-          </p>
-          <SecondaryButton onClick={enableBrowserAlerts}>
-            <Bell size={18} />
-            Enable browser alerts
-          </SecondaryButton>
-        </div>
-
-        <form className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_0.7fr_1fr_0.6fr_0.6fr_auto]" onSubmit={saveReminder}>
-          <label className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block">Medication name</span>
+      <Panel
+        description="Add reminders only for medications your clinician has already prescribed."
+        title={editingId ? 'Edit reminder' : 'Add a reminder'}
+      >
+        <form className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6" noValidate onSubmit={saveReminder}>
+          <Field error={fieldErrors.name} errorId="medication-name-error" label="Medication name" required wrapperClassName="lg:col-span-3">
             <input
+              aria-describedby={fieldErrors.name ? 'medication-name-error' : undefined}
+              aria-invalid={Boolean(fieldErrors.name)}
               aria-label="Medication name"
+              autoComplete="off"
               className={fieldControlClass}
-              onChange={(event) => {
-                setMessage('')
-                setForm((current) => ({ ...current, name: event.target.value }))
-              }}
+              id="medication-name"
+              onChange={(event) => updateForm({ name: event.target.value })}
               value={form.name}
             />
-          </label>
-          <label className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block">Form</span>
+          </Field>
+          <Field label="Form" wrapperClassName="lg:col-span-3">
             <select
               aria-label="Medication form"
               className={fieldControlClass}
               onChange={(event) => {
-                setMessage('')
                 const dosageForm = event.target.value as MedicationForm
-                setForm((current) => ({
-                  ...current,
-                  dosageForm,
-                  dosageUnit: dosageUnitsByForm[dosageForm][0],
-                }))
+                updateForm({ dosageForm, dosageUnit: dosageUnitsByForm[dosageForm][0] })
               }}
               value={form.dosageForm}
             >
@@ -299,28 +321,31 @@ export function MedicationsPage() {
                 </option>
               ))}
             </select>
-          </label>
-          <div className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block">Dose</span>
+          </Field>
+          <div className="block text-sm font-medium text-slate-700 lg:col-span-2">
+            <span className="mb-1 block">
+              Dose
+              <span aria-hidden="true" className="ml-1 text-rose-700">
+                *
+              </span>
+              <span className="sr-only"> required</span>
+            </span>
             <div className="flex gap-2">
               <input
+                aria-describedby={fieldErrors.dosageAmount ? 'medication-dosageAmount-error' : undefined}
+                aria-invalid={Boolean(fieldErrors.dosageAmount)}
                 aria-label="Dosage"
                 className={`${fieldControlClass} min-w-0`}
+                id="medication-dosageAmount"
                 inputMode="decimal"
-                onChange={(event) => {
-                  setMessage('')
-                  setForm((current) => ({ ...current, dosageAmount: event.target.value }))
-                }}
+                onChange={(event) => updateForm({ dosageAmount: event.target.value })}
                 placeholder="e.g. 500"
                 value={form.dosageAmount}
               />
               <select
                 aria-label="Dose unit"
                 className={`${fieldControlClass} w-auto min-w-[6.5rem]`}
-                onChange={(event) => {
-                  setMessage('')
-                  setForm((current) => ({ ...current, dosageUnit: event.target.value }))
-                }}
+                onChange={(event) => updateForm({ dosageUnit: event.target.value })}
                 value={form.dosageUnit}
               >
                 {dosageUnitsByForm[form.dosageForm].map((unit) => (
@@ -330,32 +355,29 @@ export function MedicationsPage() {
                 ))}
               </select>
             </div>
+            {fieldErrors.dosageAmount ? (
+              <span className="mt-1 block text-xs font-medium text-rose-700" id="medication-dosageAmount-error">
+                {fieldErrors.dosageAmount}
+              </span>
+            ) : null}
           </div>
-          <label className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block">Schedule time</span>
+          <Field error={fieldErrors.scheduleTime} errorId="medication-scheduleTime-error" label="Time" required wrapperClassName="lg:col-span-2">
             <input
+              aria-describedby={fieldErrors.scheduleTime ? 'medication-scheduleTime-error' : undefined}
+              aria-invalid={Boolean(fieldErrors.scheduleTime)}
               aria-label="Schedule time"
               className={fieldControlClass}
-              onChange={(event) => {
-                setMessage('')
-                setForm((current) => ({ ...current, scheduleTime: event.target.value }))
-              }}
+              id="medication-scheduleTime"
+              onChange={(event) => updateForm({ scheduleTime: event.target.value })}
               type="time"
               value={form.scheduleTime}
             />
-          </label>
-          <label className="block text-sm font-medium text-slate-700">
-            <span className="mb-1 block">Frequency</span>
+          </Field>
+          <Field label="How often" wrapperClassName="lg:col-span-2">
             <select
               aria-label="Frequency"
               className={fieldControlClass}
-              onChange={(event) => {
-                setMessage('')
-                setForm((current) => ({
-                  ...current,
-                  frequency: event.target.value as MedicationFrequency,
-                }))
-              }}
+              onChange={(event) => updateForm({ frequency: event.target.value as MedicationFrequency })}
               value={form.frequency}
             >
               {medicationFrequencyOptions.map((option) => (
@@ -364,46 +386,60 @@ export function MedicationsPage() {
                 </option>
               ))}
             </select>
-          </label>
-          <div className="flex items-end gap-2">
-            <PrimaryButton className="w-full" type="submit">
+          </Field>
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-6">
+            <PrimaryButton type="submit">
               <Save size={18} />
-              Save reminder
+              {editingId ? 'Save changes' : 'Save reminder'}
             </PrimaryButton>
+            {editingId ? <SecondaryButton onClick={resetForm}>Cancel edit</SecondaryButton> : null}
           </div>
         </form>
 
-        {editingId ? (
-          <SecondaryButton className="mt-3" onClick={resetForm}>
-            Cancel edit
-          </SecondaryButton>
-        ) : null}
-
         <div aria-live="polite">
-          {message ? <p className="mt-4 text-sm font-medium text-emerald-700">{message}</p> : null}
-        </div>
-
-        <div className="mt-5">
-          {medications.length === 0 ? (
-            <EmptyState title="No medication reminders yet">
-              Add reminders only for medications already prescribed by your clinician.
-            </EmptyState>
-          ) : (
-            <div className="grid gap-3">
-              {medications.map((medication) => (
-                <MedicationCard
-                  key={medication.medId}
-                  medication={medication}
-                  onDelete={deleteReminder}
-                  onEdit={editReminder}
-                  onMarkTaken={markTaken}
-                  onToggle={toggleReminder}
-                />
-              ))}
-            </div>
-          )}
+          {feedback ? <Notice className="mt-4" tone={feedback.tone}>{feedback.text}</Notice> : null}
         </div>
       </Panel>
+
+      <Panel title="Your reminders">
+        {loadState === 'error' ? (
+          <Notice tone="error">
+            <p>Your reminders could not be loaded. Check your connection.</p>
+            <button
+              className="mt-1 font-semibold underline"
+              onClick={() => {
+                setLoadState('loading')
+                load()
+              }}
+              type="button"
+            >
+              Try again
+            </button>
+          </Notice>
+        ) : loadState === 'loading' && medications.length === 0 ? (
+          <p className="text-sm text-slate-500">Loading reminders…</p>
+        ) : medications.length === 0 ? (
+          <EmptyState title="No medication reminders yet">
+            Add one above. It will show here with its schedule and next reminder time.
+          </EmptyState>
+        ) : (
+          <div className="grid gap-3">
+            {medications.map((medication) => (
+              <MedicationCard
+                busy={pendingId === medication.medId}
+                key={medication.medId}
+                medication={medication}
+                onDelete={deleteReminder}
+                onEdit={editReminder}
+                onMarkTaken={markTaken}
+                onToggle={toggleReminder}
+              />
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <ReminderChannelsPanel />
 
       <ReminderCalendar medications={medications} />
     </section>
@@ -422,7 +458,7 @@ function ReminderCalendar({ medications }: { medications: MedicationRecord[] }) 
     .map((medication) => ({ medication, days: reminderDaysThisWeek(medication, today) }))
 
   return (
-    <Panel eyebrow="Calendar" title="Your next 7 days">
+    <Panel title="Your next 7 days">
       {scheduled.length === 0 ? (
         <EmptyState title="Nothing scheduled">Active reminders will appear on this calendar.</EmptyState>
       ) : (
@@ -467,12 +503,14 @@ function ReminderCalendar({ medications }: { medications: MedicationRecord[] }) 
 }
 
 function MedicationCard({
+  busy,
   medication,
   onDelete,
   onEdit,
   onMarkTaken,
   onToggle,
 }: {
+  busy: boolean
   medication: MedicationRecord
   onDelete: (medication: MedicationRecord) => void
   onEdit: (medication: MedicationRecord) => void
@@ -490,7 +528,7 @@ function MedicationCard({
             <StatusBadge tone={medication.isActive ? 'success' : 'neutral'}>
               {medication.isActive ? 'Active' : 'Paused'}
             </StatusBadge>
-            {due ? <StatusBadge tone="warning">In-app reminder due</StatusBadge> : null}
+            {due ? <StatusBadge tone="warning">Due now</StatusBadge> : null}
           </div>
           <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
             <div>
@@ -499,23 +537,22 @@ function MedicationCard({
             </div>
             <div>
               <dt className="font-medium text-slate-900">Schedule</dt>
-              <dd className="text-slate-600">
-                {medication.scheduleTime} / {medication.frequency}
-              </dd>
+              <dd className="text-slate-600">{frequencyLabel(medication)}</dd>
             </div>
             <div>
               <dt className="font-medium text-slate-900">Next reminder</dt>
-              <dd className="text-slate-600">{formatReminder(medication.nextReminderAt)}</dd>
+              <dd className="text-slate-600">{medication.isActive ? formatReminder(medication.nextReminderAt) : 'Paused'}</dd>
             </div>
           </dl>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <SecondaryButton onClick={() => onMarkTaken(medication)}>
+        <div aria-busy={busy} className="flex flex-wrap gap-2">
+          <SecondaryButton disabled={busy || !medication.isActive} onClick={() => onMarkTaken(medication)}>
             <Check size={17} />
             Mark taken
           </SecondaryButton>
           <SecondaryButton
             aria-label={`${medication.isActive ? 'Pause' : 'Resume'} ${medication.name}`}
+            disabled={busy}
             onClick={() => onToggle(medication)}
           >
             {medication.isActive ? 'Pause' : 'Resume'}
@@ -529,6 +566,7 @@ function MedicationCard({
           </SecondaryButton>
           <SecondaryButton
             aria-label={`Delete ${medication.name}`}
+            disabled={busy}
             onClick={() => onDelete(medication)}
           >
             <Trash2 size={17} />
