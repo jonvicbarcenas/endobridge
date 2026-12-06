@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { calculateNextReminderAt, formatDosage, isMedicationDue } from '../config/medications'
 import { useAuth } from '../context/auth'
 import { notifyRecordsChanged, recordsChangedEvent } from '../context/records'
-import { NotificationService } from '../services/notificationService'
+import { NotificationService, resyncPushSubscription } from '../services/notificationService'
 import type { MedicationRecord } from '../types/session'
 
 const CHECK_INTERVAL_MS = 30_000
@@ -25,6 +25,19 @@ export function ReminderWatcher() {
     Promise.resolve()
       .then(() => api.listRecordData<MedicationRecord>(token, 'medications'))
       .then(setMedications)
+      .catch(() => undefined)
+  }, [api, token])
+
+  useEffect(() => {
+    if (!token) return
+    // Make sure reminders can still reach this device while EndoBridge is closed.
+    Promise.resolve()
+      .then(() => api.getReminderSettings(token))
+      .then((state) =>
+        resyncPushSubscription(state.pushPublicKey, state.settings.push, (subscription) =>
+          api.savePushSubscription(token, subscription),
+        ),
+      )
       .catch(() => undefined)
   }, [api, token])
 

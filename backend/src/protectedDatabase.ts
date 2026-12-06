@@ -26,6 +26,11 @@ export const collections: MonitoringCollection[] = [
   'cycleLogs',
   'reports',
   'labDocuments',
+  // Reminder delivery (server-side push and email). Not exposed through the
+  // generic record routes; see backend/src/reminders.ts.
+  'notificationSettings',
+  'pushSubscriptions',
+  'reminderDeliveries',
 ]
 
 interface ProtectedDatabaseState {
@@ -76,6 +81,8 @@ interface ProtectedDatabase {
     userId: string,
     deletedDataType: MonitoringCollection | 'all',
   ): Promise<DataDeletionRecord>
+  /** Every account's records in one collection. Only for server jobs such as the reminder dispatcher. */
+  listAcrossUsers(collection: MonitoringCollection): Promise<AccountScopedRecord[]>
 }
 
 const defaultDatabaseFile =
@@ -193,7 +200,12 @@ export function dataRecordId(data: unknown) {
   if (!data || typeof data !== 'object') return randomUUID()
 
   const value = data as Record<string, unknown>
+  // Reminder records come first: a delivery also carries the medId it was
+  // for, and must not be keyed (and overwritten) by that medication.
   const id =
+    value.deliveryId ??
+    value.subscriptionId ??
+    value.settingsId ??
     value.entryId ??
     value.medId ??
     value.logId ??
@@ -361,6 +373,10 @@ class FileProtectedDatabase implements ProtectedDatabase {
 
   async list(collection: MonitoringCollection, userId: string) {
     return this.state.monitoring[collection].filter((record) => record.userId === userId)
+  }
+
+  async listAcrossUsers(collection: MonitoringCollection) {
+    return [...this.state.monitoring[collection]]
   }
 
   async create(collection: MonitoringCollection, userId: string, data: unknown) {
@@ -667,6 +683,10 @@ class MongoProtectedDatabase implements ProtectedDatabase {
       .find({ userId })
       .sort({ createdAt: -1 })
       .toArray()
+  }
+
+  async listAcrossUsers(collection: MonitoringCollection) {
+    return this.monitoring(collection, await this.db()).find({}).toArray()
   }
 
   async create(collection: MonitoringCollection, userId: string, data: unknown) {

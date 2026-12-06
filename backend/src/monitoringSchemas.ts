@@ -218,7 +218,11 @@ const medicationSchema = z
 const dailyLogSchema = z
   .object({
     logId: idSchema,
-    date: isoDate,
+    // Past days can be logged after the fact; a day that has not happened yet
+    // cannot. The slack covers time zones ahead of the server's clock.
+    date: isoDate.refine((val) => Date.parse(val) <= Date.now() + 36 * 60 * 60 * 1000, {
+      message: 'daily log date cannot be in the future',
+    }),
     foodNotes: noteText,
     exercise: noteText,
     sleepHours: z.number().finite().min(0).max(24).nullable(),

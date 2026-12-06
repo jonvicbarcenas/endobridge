@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { questionBank } from '../config/questionBank'
 import { AuthContext, type AuthContextValue } from '../context/auth'
 import { SessionDraftContext, type SessionDraft } from '../context/sessionDraft'
@@ -30,7 +30,15 @@ const input = {
 }
 const draft: SessionDraft = { input, validation: validateLabSessionInput(input) }
 
+beforeEach(() => window.localStorage.clear())
 afterEach(cleanup)
+
+function baseAuth(createRecord = vi.fn().mockResolvedValue({})) {
+  return {
+    api: { createRecord } as unknown as AuthContextValue['api'],
+    token: 'test-token',
+  }
+}
 
 function renderQuestionnaire(currentDraft = draft) {
   const createRecord = vi.fn().mockResolvedValue({})
@@ -80,12 +88,12 @@ describe('QuestionnairePage', () => {
     expect(screen.getByText('28')).toBeInTheDocument()
     expect(screen.getByText('65 kg')).toBeInTheDocument()
     expect(screen.getByText('160 cm')).toBeInTheDocument()
-    expect(screen.getByText('Page 1 of 5')).toBeInTheDocument()
-    expect(screen.getByText('0% required answers complete')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument()
+    // Five question sections plus a review step.
+    expect(screen.getByText('Step 1 of 6')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Next section' }))
-    expect(screen.getByText(/Please answer the required question/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/to continue/)
+    expect(screen.getAllByText('Answer this question to continue.').length).toBeGreaterThan(0)
     expect(screen.getByRole('heading', { name: 'Cycle pattern' })).toBeInTheDocument()
   })
 
@@ -121,11 +129,15 @@ describe('QuestionnairePage', () => {
         await user.click(checkbox)
       }
 
-      const next = screen.queryByRole('button', { name: 'Next section' })
+      const next =
+        screen.queryByRole('button', { name: 'Next section' }) ?? screen.queryByRole('button', { name: 'Review answers' })
       if (!next) break
       await user.click(next)
     }
 
+    expect(screen.getByRole('heading', { name: 'Review your answers' })).toBeInTheDocument()
+    expect(screen.queryByText('Required, not answered')).not.toBeInTheDocument()
+    expect(createRecord).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save session' }))
     expect(await screen.findByText('Saved session')).toBeInTheDocument()
     expect(createRecord).toHaveBeenCalledOnce()
@@ -139,5 +151,41 @@ describe('QuestionnairePage', () => {
       }),
     }))
     expect(clearDraft).toHaveBeenCalledOnce()
+  })
+
+  it('keeps answers and the current section when the user leaves and returns', async () => {
+    const user = userEvent.setup()
+    const account = { userId: 'user-9', email: 'person@example.com' }
+    const renderWithUser = () =>
+      render(
+        <AuthContext.Provider value={{ ...baseAuth(), user: account } as AuthContextValue}>
+          <SessionDraftContext.Provider value={{ draft, setDraft: vi.fn(), clearDraft: vi.fn() }}>
+            <MemoryRouter initialEntries={['/questionnaire']}>
+              <Routes>
+                <Route path="/questionnaire" element={<QuestionnairePage />} />
+              </Routes>
+            </MemoryRouter>
+          </SessionDraftContext.Provider>
+        </AuthContext.Provider>,
+      )
+
+    const first = renderWithUser()
+    for (const question of questionBank) {
+      const field = screen.queryByLabelText(question.label)
+      if (!field) continue
+      if (question.type === 'select') await user.selectOptions(field, question.options![0])
+      else if (question.type === 'date') await user.type(field, '2026-10-01')
+      else if (question.type === 'number') await user.type(field, '30')
+    }
+    await user.click(screen.getByRole('button', { name: 'Next section' }))
+    const secondHeading = document.getElementById('questionnaire-step-heading')!.textContent
+    expect(secondHeading).not.toBe('Cycle pattern')
+    first.unmount()
+
+    renderWithUser()
+    expect(document.getElementById('questionnaire-step-heading')).toHaveTextContent(secondHeading!)
+    expect(screen.getByText(/Picking up where you left off/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByLabelText(questionBank.find((question) => question.id === 'q4-cycle-regularity-3-months')!.label)).not.toHaveValue('')
   })
 })

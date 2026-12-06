@@ -11,4 +11,11 @@ describe('dataRecordId', () => {
       }),
     ).toBe('symptom-acne')
   })
+
+  it('keys a reminder delivery by its own id, not the medication it was for', () => {
+    expect(dataRecordId({ deliveryId: 'push|med-1|2026-12-06T08:00:00.000Z', medId: 'med-1' })).toBe(
+      'push|med-1|2026-12-06T08:00:00.000Z',
+    )
+    expect(dataRecordId({ medId: 'med-1', name: 'Metformin' })).toBe('med-1')
+  })
 })

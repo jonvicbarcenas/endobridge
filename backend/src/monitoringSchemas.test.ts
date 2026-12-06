@@ -131,3 +131,30 @@ describe('monitoring API schemas', () => {
     ).toThrow(/invalid report request/i)
   })
 })
+
+describe('daily log dates', () => {
+  const log = (date: string) => ({
+    logId: 'daily-1',
+    date,
+    createdAt: new Date().toISOString(),
+    foodNotes: '',
+    exercise: '',
+    sleepHours: 7,
+    mood: 'Calm',
+    stressLevel: 3,
+    cycleEvent: '',
+    weightKg: null,
+    medicationAdherence: '',
+    symptomsNote: '',
+  })
+
+  it('accepts a log added later for a past day', () => {
+    const lastMonth = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
+    expect(validateMonitoringRecord('dailyLogs', log(lastMonth))).toMatchObject({ date: lastMonth })
+  })
+
+  it('rejects a log for a day that has not happened yet', () => {
+    const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    expect(() => validateMonitoringRecord('dailyLogs', log(nextWeek))).toThrow(/future/)
+  })
+})

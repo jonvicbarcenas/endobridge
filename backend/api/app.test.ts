@@ -102,3 +102,59 @@ describe('report API trust boundary', () => {
     await expect(protectedDatabase.list('reports', auth.user.userId)).resolves.toHaveLength(1)
   })
 })
+
+describe('reminder API', () => {
+  async function signedInUser() {
+    const email = `reminders-${randomUUID()}@example.com`
+    await protectedDatabase.createUser(email, 'password-4')
+    const auth = await protectedDatabase.createSession(email, 'password-4')
+    await protectedDatabase.acceptTerms(auth.user.userId, {
+      acceptedTerms: true,
+      acceptedPrivacy: true,
+      confirmedAge: true,
+      acceptedDisclaimer: true,
+    })
+    return auth
+  }
+
+  it('reads defaults, saves settings, and rejects invalid ones', async () => {
+    const { setReminderTransportsForTesting } = await import('./app')
+    setReminderTransportsForTesting({ pushPublicKey: 'public-key', push: vi.fn() })
+    const auth = await signedInUser()
+
+    const initial = await apiRequest('GET', '/api/reminders/settings', undefined, auth.token)
+    expect(initial.status).toBe(200)
+    expect(initial.body).toMatchObject({
+      settings: { push: false, includeMedicationName: false },
+      available: { push: true },
+      pushPublicKey: 'public-key',
+      devices: [],
+    })
+
+    const saved = await apiRequest('PUT', '/api/reminders/settings', { push: false, includeMedicationName: true }, auth.token)
+    expect(saved.status).toBe(200)
+    const invalid = await apiRequest('PUT', '/api/reminders/settings', { push: 'always' }, auth.token)
+    expect(invalid.status).toBe(400)
+    const after = await apiRequest('GET', '/api/reminders/settings', undefined, auth.token)
+    expect(after.body.settings).toMatchObject({ push: false, includeMedicationName: true })
+    const withEmail = await apiRequest('PUT', '/api/reminders/settings', { push: false, email: true, includeMedicationName: false }, auth.token)
+    expect(withEmail.status).toBe(400)
+    setReminderTransportsForTesting(null)
+  })
+
+  it('requires the cron secret to run the dispatcher', async () => {
+    const { setReminderTransportsForTesting } = await import('./app')
+    setReminderTransportsForTesting({ pushPublicKey: null, push: null })
+    process.env.CRON_SECRET = 'cron-secret-value'
+    try {
+      expect((await apiRequest('POST', '/api/reminders/dispatch', {}, 'wrong-secret')).status).toBe(401)
+      const ran = await apiRequest('POST', '/api/reminders/dispatch', {}, 'cron-secret-value')
+      expect(ran.status).toBe(200)
+      expect(ran.body).toHaveProperty('attempted')
+    } finally {
+      delete process.env.CRON_SECRET
+      setReminderTransportsForTesting(null)
+    }
+    expect((await apiRequest('POST', '/api/reminders/dispatch', {}, 'cron-secret-value')).status).toBe(401)
+  })
+})
