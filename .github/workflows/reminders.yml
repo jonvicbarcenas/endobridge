@@ -1,0 +1,22 @@
+# Sends due medication reminders. Vercel's free plan only allows daily cron
+# jobs, so GitHub Actions calls the dispatch endpoint instead. GitHub runs
+# schedules at most every 5 minutes and may start them a few minutes late.
+name: Send due reminders
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Call the reminder dispatcher
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          DISPATCH_URL: ${{ vars.REMINDER_DISPATCH_URL || 'https://endobridge.vercel.app/api/reminders/dispatch' }}
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            -X POST -H "Authorization: Bearer $CRON_SECRET" "$DISPATCH_URL"
